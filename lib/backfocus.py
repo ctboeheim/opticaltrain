@@ -21,6 +21,7 @@ class ImportResult:
     stacks: list[Stack] = field(default_factory=list)
     settings: dict[str, dict] = field(default_factory=dict)
     observations: Counter = field(default_factory=Counter)
+    reference_ids: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
 
     @staticmethod
@@ -75,6 +76,7 @@ def load_backfocus(path: str | Path) -> ImportResult:
         key = _key(row)
         candidates = index[key]
         part = result.component(row, _id("part", *key, len(candidates)), row.get("qty", 0))
+        result.reference_ids.add(part.objectid)
         candidates.append((row, part))
         # Count only original catalog ends, independent of qty and saved copies.
         for side in ("t", "c"):

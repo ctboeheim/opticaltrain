@@ -1,4 +1,5 @@
 import os
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import unittest
@@ -120,6 +121,9 @@ class BuilderTests(unittest.TestCase):
         self.app.processEvents()
         canvas = w.diagram.canvas
         self.assertTrue(canvas.isVisible())
+        self.assertTrue(w.diagram.isWindow())
+        self.assertTrue(w.table.isVisible())
+        self.assertTrue(w.catalog.isVisible())
         self.assertEqual(canvas.joints[0].match.status, Status.INCOMPATIBLE)
         QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=canvas.center(0).toPoint())
         self.assertEqual(w.table.currentRow(), 0)
@@ -137,7 +141,8 @@ class BuilderTests(unittest.TestCase):
         w.drop()
         self.assertIsNone(canvas.actual)
         self.assertEqual(canvas.end, -1)
-        w.diagram_button.click()
+        w.diagram.close()
+        self.assertFalse(canvas.isVisible())
         self.assertTrue(w.table.isVisible())
         self.assertEqual(w.table.currentRow(), 1)
         w.open_plan(Plan("Empty"))
@@ -145,6 +150,25 @@ class BuilderTests(unittest.TestCase):
         self.assertFalse(canvas.items)
         self.assertFalse(canvas.grab().isNull())
         w.close()
+        self.assertFalse(w.diagram.isVisible())
+
+    def test_diagram_window_preferences(self):
+        from PySide6.QtCore import QSettings
+        settings = QSettings(str(self.path.with_suffix(".ini")), QSettings.Format.IniFormat)
+        w = StackBuilder(self.path, settings)
+        w.show()
+        w.diagram_button.click()
+        w.diagram.resize(630, 340)
+        w.close()
+        second = StackBuilder(self.path, settings)
+        second.show()
+        self.app.processEvents()
+        self.assertTrue(second.table.isVisible())
+        self.assertTrue(second.diagram.isVisible())
+        self.assertEqual(second.diagram.width(), 630)
+        second.diagram.close()
+        second.close()
+        self.assertFalse(settings.value("diagram", type=bool))
 
     def test_component_requirement_and_target_modes(self):
         from lib.component_editor import ComponentEditor
@@ -201,3 +225,46 @@ class BuilderTests(unittest.TestCase):
         plan.target = 105
         plan.resolve_planes(parts)
         self.assertEqual(plan.effective_target(parts), 105)
+
+    def test_copy_reference_and_insert_local_only(self):
+        from PySide6.QtCore import QTimer
+        from lib.database import refresh_reference
+        part = Component("Source", objectid=self.start.objectid, qty=3, type="type_adapter")
+        refresh_reference(ImportResult(components=[part], reference_ids={part.objectid}), self.path)
+        w = StackBuilder(self.path)
+        catalog = w.catalog
+        catalog.selector.setCurrentIndex(1)
+        self.assertFalse(w.insert_button.isEnabled())
+        w.insert()
+        self.assertEqual(len(w.plan.entries), 2)
+        self.assertTrue(catalog.table.isColumnHidden(0))
+        self.assertTrue(catalog.delete.isHidden())
+        self.assertTrue(catalog.new_component.isHidden())
+        self.assertTrue(catalog.duplicate.isHidden())
+
+        def copy():
+            dialog = self.app.activeModalWidget()
+            dialog.name.setText("Corrected")
+            dialog.accept()
+
+        QTimer.singleShot(0, copy)
+        catalog.edit.click()
+        self.assertFalse(catalog.reference)
+        self.assertFalse(catalog.new_component.isHidden())
+        self.assertFalse(catalog.duplicate.isHidden())
+        oid = w.chosen()
+        self.assertNotEqual(oid, part.objectid)
+        self.assertEqual(w.parts[oid].name, "Corrected")
+        self.assertEqual(w.parts[oid].qty, 0)
+        self.assertEqual(w.parts[part.objectid].name, "Scope")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT source_id FROM components WHERE objectid=?", (oid,)).fetchone(),
+                             (part.objectid,))
+            self.assertEqual(db.execute("SELECT name FROM reference_components").fetchone(), ("Source",))
+        w.insert()
+        self.assertEqual(w.plan.entries[-1].part_id, oid)
+        with patch.object(QMessageBox, "warning") as warning:
+            catalog.delete.click()
+            warning.assert_called_once()
+        w.mark(False)
+        w.close()

@@ -47,11 +47,11 @@ class ImportTests(unittest.TestCase):
                              (result.components[1].objectid, 1))
             self.assertEqual({row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type IN ('table','view')")},
-                {"components", "stacks", "placements", "reference_sizes"})
+                {"components", "reference_components", "stacks", "placements", "reference_sizes"})
             self.assertEqual([row[1] for row in conn.execute("PRAGMA table_info(placements)")],
                              ["stack_id", "position", "component_id", "flipped"])
             self.assertIn(result.warnings[0], import_report(result))
-            self.assertEqual(conn.execute("SELECT count(*) FROM components").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT count(*) FROM reference_components").fetchone()[0], 2)
 
     def test_slip_and_default_pitch(self):
         parts = [
@@ -79,12 +79,12 @@ class ImportTests(unittest.TestCase):
         db = self.path.with_suffix(".sqlite")
         write_snapshot(result, db)
         with closing(sqlite3.connect(db)) as conn:
-            self.assertEqual(conn.execute("SELECT tel,cam FROM components").fetchone(),
+            self.assertEqual(conn.execute("SELECT tel,cam FROM reference_components").fetchone(),
                              ('["M42::"]', '[]'))
             self.assertFalse(conn.execute("SELECT name FROM sqlite_master WHERE name='mechs'").fetchall())
 
     def test_arrays_and_rebuild(self):
-        result = self.load([dict(name="Ring", tside_thread="M42x0.75", tside_gender="Male",
+        result = self.load([dict(name="Ring", qty=1, tside_thread="M42x0.75", tside_gender="Male",
                                  cside_thread="SC (Schmidt-Cassegrain)", cside_gender="Female")], [])
         part = result.components[0]
         self.assertEqual(part.tel, ["M42:0.75:male"])
@@ -124,3 +124,41 @@ class ImportTests(unittest.TestCase):
             self.assertIn(("Nikon F", 47, None), rows)
         self.assertEqual(Connection("EOS::male").match(Connection("Canon RF::female")).status,
                          Status.INCOMPATIBLE)
+
+    def test_split_preserves_edits_and_refresh_only_changes_reference(self):
+        from lib.database import migrate_catalog, refresh_reference
+        from lib.catalog import delete_component
+        parts = [dict(name=name, qty=0) for name in ("Unused", "Edited", "Linked", "Owned")]
+        parts[-1]["qty"] = 1
+        result = self.load(parts, [parts[2]])
+        path = self.path.with_suffix(".sqlite")
+        ids = result.reference_ids
+        result.reference_ids = set()
+        write_snapshot(result, path)
+        result.reference_ids = ids
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TABLE reference_components")
+            db.execute("ALTER TABLE components DROP COLUMN source_id")
+            db.execute("UPDATE components SET notes='Measured' WHERE name='Edited'")
+            placements = db.execute("SELECT * FROM placements").fetchall()
+        backup = migrate_catalog(result, path)
+        with closing(sqlite3.connect(backup)) as old:
+            self.assertEqual(old.execute("SELECT count(*) FROM components").fetchone(), (4,))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(dict(db.execute("SELECT name, notes FROM components")),
+                             {"Edited": "Measured", "Linked": "", "Owned": ""})
+            self.assertEqual(db.execute("SELECT * FROM placements").fetchall(), placements)
+            self.assertEqual(db.execute("SELECT count(*) FROM reference_components").fetchone(), (4,))
+            with self.assertRaises(ValueError):
+                delete_component(path, placements[0][2])
+            with self.assertRaises(ValueError):
+                migrate_catalog(result, path)
+            local = db.execute("SELECT * FROM components").fetchall()
+            changed = self.load([dict(name="New")], [])
+            refresh_reference(changed, path)
+            changed.components *= 2
+            with self.assertRaises(sqlite3.IntegrityError):
+                refresh_reference(changed, path)
+            self.assertEqual(db.execute("SELECT name FROM reference_components").fetchall(), [("New",)])
+            self.assertEqual(db.execute("SELECT * FROM components").fetchall(), local)
+            self.assertEqual(db.execute("SELECT * FROM placements").fetchall(), placements)

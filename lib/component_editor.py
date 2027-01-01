@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from .catalog import edit_data, save_component
+from .catalog import edit_data, insert_component, save_component
 from .connection import Connection
 
 
@@ -121,18 +121,21 @@ def measurement(field, title):
 
 
 class ComponentEditor(QDialog):
-    def __init__(self, path, objectid, parent=None):
+    def __init__(self, path, objectid=None, parent=None, *, mode="edit"):
         super().__init__(parent)
         self.path = path
-        self.original, kinds, labels, defaults = edit_data(path, objectid)
+        self.mode = mode
+        self.saved_id = None
+        self.original, kinds, labels, defaults = edit_data(path, objectid, reference=mode == "copy")
         part = self.original
-        self.setWindowTitle("Edit component")
+        self.setWindowTitle({"edit": "Edit component", "new": "New component",
+                             "duplicate": "Duplicate component", "copy": "Copy to My Catalog"}[mode])
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
         form = QGridLayout()
         self.brand = QLineEdit(part["brand"])
-        self.name = QLineEdit(part["name"])
+        self.name = QLineEdit(part["name"] + (" copy" if mode == "duplicate" else ""))
         self.kind = QComboBox()
         for kind in kinds:
             text = kind.removeprefix("type_").replace("_", " ")
@@ -140,7 +143,7 @@ class ComponentEditor(QDialog):
         self.kind.setCurrentIndex(self.kind.findData(part["type"]))
         self.qty = QSpinBox()
         self.qty.setRange(0, 2147483647)
-        self.qty.setValue(part["qty"])
+        self.qty.setValue(part["qty"] if mode == "edit" else 0)
         self.length = QLineEdit()
         self.mass = QLineEdit()
         for field, key in ((self.length, "optical_length"), (self.mass, "mass")):
@@ -186,7 +189,8 @@ class ComponentEditor(QDialog):
         self.notes.setFixedHeight(80)
         layout.addWidget(self.notes)
         bottom = QHBoxLayout()
-        bottom.addWidget(QLabel("Changes apply to all stacks using this component."))
+        bottom.addWidget(QLabel("Changes apply to all stacks using this component." if mode == "edit"
+                                else "Set Owned to 0 for a part you’re considering."))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -208,13 +212,19 @@ class ComponentEditor(QDialog):
                 if role == "end":
                     raise ValueError("Set the role to Start or clear the backfocus requirement for a sensor.")
                 role = "start"
-            save_component(self.path, self.original, dict(
+            changes = dict(
                 brand=self.brand.text(), name=self.name.text(), type=self.kind.currentData(),
                 qty=self.qty.value(), reversible=self.reversible.isChecked(),
                 optical_length=measurement(self.length, "Optical length"),
                 mass=measurement(self.mass, "Mass"), bf_role=role, backfocus=requirement,
                 notes=self.notes.toPlainText(), tel=self.tel.codes(), cam=self.cam.codes(),
-            ))
+            )
+            if self.mode == "edit":
+                save_component(self.path, self.original, changes)
+                self.saved_id = self.original["objectid"]
+            else:
+                source = self.original["objectid"] if self.mode == "copy" else self.original.get("source_id")
+                self.saved_id = insert_component(self.path, changes, source)
         except (sqlite3.Error, ValueError) as error:
             QMessageBox.warning(self, "Cannot save component", str(error))
             return

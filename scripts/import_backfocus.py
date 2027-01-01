@@ -4,21 +4,24 @@ import sqlite3
 from pathlib import Path
 
 from lib.backfocus import import_report, load_backfocus
-from lib.database import write_snapshot
+from lib.database import migrate_catalog, refresh_reference, write_snapshot
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("-o", "--output", type=Path, help="new SQLite file (default: preview only)")
-    parser.add_argument("--rebuild", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refresh-reference", action="store_true", help="replace only the Backfocus catalog")
+    mode.add_argument("--migrate", action="store_true", help="back up and split a single catalog")
+    mode.add_argument("--rebuild", action="store_true",
                         help="drop and recreate the Optical Train tables in the output database")
     parser.add_argument("--report", type=Path, help="new Markdown file for source counts and warnings")
     args = parser.parse_args()
     if args.report and args.output and args.report.resolve() == args.output.resolve():
         parser.error("Use separate paths for the database and report.")
-    if args.rebuild and not args.output:
-        parser.error("--rebuild requires --output")
+    if (args.rebuild or args.refresh_reference or args.migrate) and not args.output:
+        parser.error("Database changes require --output")
     try:
         result = load_backfocus(args.source)
         owned = sum(p.qty > 0 for p in result.components)
@@ -33,7 +36,12 @@ def main():
             with args.report.open("x", encoding="utf-8") as report:
                 report.write(import_report(result))
             print(f"Created {args.report}")
-        if args.output:
+        if args.migrate:
+            print(f"Original saved to {migrate_catalog(result, args.output)}")
+        elif args.refresh_reference:
+            refresh_reference(result, args.output)
+            print(f"Refreshed Backfocus in {args.output}")
+        elif args.output:
             write_snapshot(result, args.output, rebuild=args.rebuild)
             print(f"Created {args.output}")
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:

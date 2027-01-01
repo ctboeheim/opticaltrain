@@ -5,9 +5,9 @@ import sqlite3
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QHeaderView,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHeaderView,
     QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QSplitter,
-    QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .catalog import read_catalog
@@ -36,7 +36,7 @@ class StackBuilder(QWidget):
         self.plans = load_plans(database)
         rows = read_catalog(database)
         self.parts = {r.objectid: r.part for r in rows}
-        self.indices = {r.objectid: i for i, r in enumerate(rows)}
+        self.rows_by_id = {r.objectid: r for r in rows}
         self.catalog = CatalogView(rows, database=database)
         self.setWindowTitle("Optical Train — Stack Builder")
         screen = self.screen().availableGeometry()
@@ -52,6 +52,14 @@ class StackBuilder(QWidget):
         top.setContentsMargins(18, 16, 18, 4)
         self.split.addWidget(pane)
         self.split.addWidget(self.catalog)
+        # Keep the full handle draggable around the one-pixel divider.
+        handle_layout = QVBoxLayout(self.split.handle(1))
+        handle_layout.setContentsMargins(18, 0, 18, 0)
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background-color: white;")
+        divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        handle_layout.addWidget(divider)
         header = QHBoxLayout()
         top.addLayout(header)
         title = QLabel("Optical train")
@@ -67,7 +75,7 @@ class StackBuilder(QWidget):
         self.state = QLabel()
         header.addWidget(self.state)
         self.diagram_button = QPushButton("Diagram")
-        self.diagram_button.setToolTip("Switch between the optical path and the placement table")
+        self.diagram_button.setToolTip("Show the optical path in a separate window")
         header.addWidget(self.diagram_button)
         button(header, "New", lambda: self.create(False))
         button(header, "Duplicate", lambda: self.create(True))
@@ -89,12 +97,9 @@ class StackBuilder(QWidget):
         for i, width in enumerate((98, 290, 150, 150, 110, 86, 98, 78, 75)):
             self.table.setColumnWidth(i, width)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.views = QStackedWidget()
-        self.views.addWidget(self.table)
-        self.diagram = PathScroll()
-        self.views.addWidget(self.diagram)
-        top.addWidget(self.views, 1)
-        self.diagram_button.clicked.connect(lambda: self.show_diagram(self.views.currentIndex() == 0))
+        top.addWidget(self.table, 1)
+        self.diagram = PathScroll(self)
+        self.diagram_button.clicked.connect(lambda: self.show_diagram(True))
         self.diagram.canvas.selected.connect(lambda row: self.table.setCurrentCell(row, 1))
         self.diagram.canvas.edit.connect(lambda row: self.edit_part(row, 1))
         tools = QHBoxLayout()
@@ -147,6 +152,9 @@ class StackBuilder(QWidget):
         self.insert_button = button(self.catalog.heading, "Insert", self.insert)
         self.side.currentIndexChanged.connect(self.update_selection)
         self.compatible.toggled.connect(self.update_selection)
+        self.catalog.in_use = lambda oid: any(e.part_id == oid for e in self.plan.entries)
+        self.catalog.catalogChanged.connect(self.update_selection)
+        self.catalog.componentRemoved.connect(self.component_removed)
         self.catalog.componentChanged.connect(self.component_changed)
         self.catalog.table.selectionModel().currentRowChanged.connect(self.update_insert)
         self.table.currentCellChanged.connect(self.update_selection)
@@ -158,18 +166,39 @@ class StackBuilder(QWidget):
             self.split.restoreState(settings.value("split"))
         self.open_plan(self.plans[0] if self.plans else Plan("Untitled"))
 
-        if settings:
-            self.show_diagram(settings.value("diagram", False, type=bool))
+        self.diagram_placed = False
+        self.restore_diagram = bool(settings and settings.value("diagram", False, type=bool))
 
-    def show_diagram(self, visible):
-        self.views.setCurrentIndex(int(visible))
-        self.diagram_button.setText("Table" if visible else "Diagram")
-        if visible:
-            self.diagram.select(self.table.currentRow())
-            self.diagram.canvas.setFocus()
-        else:
-            self.table.scrollTo(self.table.currentIndex())
-            self.table.setFocus()
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.restore_diagram:
+            self.restore_diagram = False
+            self.show_diagram(True)
+
+    def show_diagram(self, visible=True):
+        if not visible:
+            self.diagram.hide()
+            return
+        if not self.diagram_placed:
+            self.diagram_placed = True
+            if not (self.settings and self.settings.contains("diagramGeometry")
+                    and self.diagram.restoreGeometry(self.settings.value("diagramGeometry"))):
+                screen = self.screen().availableGeometry()
+                self.diagram.resize(min(self.width(), screen.width() - 24), 340)
+                # Prefer space outside the builder. On a laptop start over the catalog.
+                frame = self.frameGeometry()
+                x = max(screen.left(), min(frame.left(), screen.right() - self.diagram.width()))
+                y = frame.bottom() + 8
+                if y + self.diagram.height() + 36 > screen.bottom():
+                    y = frame.top() - self.diagram.height() - 40
+                    if y < screen.top():
+                        y = screen.bottom() - self.diagram.height() - 36
+                self.diagram.move(x, y)
+        self.diagram.showNormal()
+        self.diagram.raise_()
+        self.diagram.activateWindow()
+        self.diagram.select(self.table.currentRow())
+        self.diagram.canvas.setFocus()
 
     def open_plan(self, plan, dirty=False):
         self.plan = deepcopy(plan)
@@ -194,6 +223,7 @@ class StackBuilder(QWidget):
         self.picker.setCurrentIndex(i)
 
     def mark(self, dirty=True):
+        self.diagram.setWindowTitle(f"Optical path — {self.plan.name}")
         self.dirty = dirty
         self.state.setText("Unsaved" if dirty else "")
         self.save_button.setEnabled(dirty or self.plan.original is None)
@@ -266,9 +296,12 @@ class StackBuilder(QWidget):
             event.ignore()
             return
         if self.settings:
-            self.settings.setValue("diagram", self.views.currentIndex() == 1)
+            self.settings.setValue("diagram", self.diagram.isVisible())
+            if self.diagram_placed:
+                self.settings.setValue("diagramGeometry", self.diagram.saveGeometry())
             self.settings.setValue("geometry", self.saveGeometry())
             self.settings.setValue("split", self.split.saveState())
+        self.diagram.close()
         super().closeEvent(event)
 
     def draw(self, selected):
@@ -289,7 +322,7 @@ class StackBuilder(QWidget):
                 box.addItem("Unset")
             for i, entry in enumerate(plan.entries):
                 part = self.parts[entry.part_id]
-                row = self.catalog.model.rows[self.indices[entry.part_id]]
+                row = self.rows_by_id[entry.part_id]
                 tel, cam = row.values[4:6]
                 if entry.flipped:
                     tel, cam = cam, tel
@@ -377,6 +410,11 @@ class StackBuilder(QWidget):
         self.down.setEnabled(0 <= i < len(self.plan.entries) - 1)
         self.remove.setEnabled(i >= 0)
         self.flip.setEnabled(i >= 0 and self.parts[self.plan.entries[i].part_id].reversible)
+        self.compatible.setEnabled(not self.catalog.reference)
+        self.side.setEnabled(not self.catalog.reference)
+        if self.catalog.reference:
+            self.update_insert()
+            return
         proxy = self.catalog.proxy
         if self.compatible.isChecked() or proxy.allowed is not None:
             proxy.allowed = (compatible_insertions(self.stack, self.position(), self.parts.values())
@@ -387,6 +425,8 @@ class StackBuilder(QWidget):
         self.update_insert()
 
     def chosen(self):
+        if self.catalog.reference:
+            return None
         index = self.catalog.proxy.mapToSource(self.catalog.table.currentIndex())
         return self.catalog.model.rows[index.row()].objectid if index.isValid() else None
 
@@ -425,10 +465,15 @@ class StackBuilder(QWidget):
         self.draw(i)
 
     def edit_part(self, row, column):
-        index = self.indices[self.plan.entries[row].part_id]
-        self.catalog.edit_source(self.catalog.model.index(index, 0))
+        self.catalog.open_editor("edit", self.plan.entries[row].part_id)
+
+    def component_removed(self, oid):
+        del self.parts[oid]
+        del self.rows_by_id[oid]
+        self.update_selection()
 
     def component_changed(self, row):
+        self.rows_by_id[row.objectid] = row
         self.parts[row.objectid] = row.part
         if not row.part.reversible:
             for entry in self.plan.entries:

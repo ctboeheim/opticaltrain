@@ -191,13 +191,15 @@ class PathDiagram(QWidget):
             mid = max(90, min(w-90, (a+b)/2))
             text(mid, h-21, 180, f"Backfocus   {dimension(self.actual)}", BLUE, 13, True)
         else:
-            message = "Choose backfocus start and end below" if min(self.start, self.end) < 0 else "Start must precede end"
+            message = "Choose backfocus start and end in the builder" if min(self.start, self.end) < 0 else "Start must precede end"
             text(w/2, h-28, w-20, message, MUTED)
 
 
 class PathScroll(QScrollArea):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlag(Qt.WindowType.Window)
+        self.setMinimumSize(480, 316)
         self.canvas = PathDiagram()
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWidgetResizable(True)

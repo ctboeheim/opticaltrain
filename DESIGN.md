@@ -22,15 +22,19 @@ The standalone catalog and stack builder have separate entry points in `scripts/
 
 ### Catalog
 
+**My Catalog** opens by default and is the sole source of stack placements. New creates a blank definition. Duplicate starts with a local definition. Both create a new UUID on Save. Quantity zero means a candidate for purchase. Deletion requires confirmation and is blocked for parts in saved stacks or the current builder draft.
+
+**Backfocus** loads on demand. Double-click opens a copy for review with quantity zero. Saving returns to My Catalog with a new local definition. The optional `source_id` records its origin and is never used to look up specifications. Refreshing Backfocus replaces only the reference rows in one transaction. No foreign key ties a local definition to a particular version of Backfocus.
+
 The catalog loads rows into memory through a read-only SQLite connection. A Qt table model supplies display values and numeric sort keys. A proxy combines case-insensitive, order-independent search terms with brand, type and owned-only filters. Search covers names, connections, measurements and notes. Ownership means a positive quantity.
 
-Double-clicking a component in the catalog or train opens the same editor. It edits an existing record by ID, including both connection arrays, dimensions, quantity, role, backfocus, reversibility and notes. A component save commits independently of a stack save. The builder refreshes affected occurrences immediately. Discarding a draft leaves those edits in place.
+Double-clicking a component in My Catalog or a train opens the same editor. It edits an existing record by ID, including both connection arrays, dimensions, quantity, role, backfocus, reversibility and notes. A component save commits independently of a stack save. The builder refreshes affected occurrences immediately. Discarding a draft leaves those edits in place.
 
 ### Stack builder
 
 The upper pane shows the selected draft. The lower catalog supplies parts for insertion before or after the selected occurrence. The user can create, duplicate, rename, save or delete a stack and reorder, flip or remove occurrences. Duplicate copies the current draft under a new ID. Leaving a modified draft prompts for a decision. Deleting a stack leaves its catalog components intact.
 
-The table and diagram share selection, order, orientation and calculations. Each table row reports the joint with its predecessor. The diagram draws representative housings with Qt's painter, labels each end and optical length, marks each joint and brackets the backfocus interval. Thin rings remain visible even at zero extension. Click or use arrow keys to select a part. Hover for connection details. Drawing proportions are schematic and cannot establish physical clearance or optical performance.
+The table and catalog stay in the builder. The optional diagram opens in a separate window and shares selection, order, orientation and calculations with the table. Each table row reports the joint with its predecessor. The diagram draws representative housings with Qt's painter, labels each end and optical length, marks each joint and brackets the backfocus interval. Thin rings remain visible even at zero extension. Click or use arrow keys to select a part. Hover for connection details. Drawing proportions are schematic and cannot establish physical clearance or optical performance.
 
 ## Identity, placement and inventory
 
@@ -72,11 +76,12 @@ The component editor assigns the Start role when a requirement is entered. The E
 
 ## Storage and import
 
-The default database is `data/opticaltrain.sqlite`. Git excludes local equipment data, generated diagnostics and app builds. The four application tables are:
+The default database is `data/opticaltrain.sqlite`. Git excludes local equipment data, generated diagnostics and app builds. The database has five application tables.
 
 | Table | Contents |
 | --- | --- |
-| `components` | Primary key `objectid`, brand, name, type, optical length, mass, quantity, reversibility, backfocus role and requirement, notes, and JSON arrays `tel` and `cam` |
+| `components` | Primary key `objectid`, brand, name, type, optical length, mass, quantity, reversibility, backfocus role and requirement, notes, and JSON arrays `tel` and `cam`, and optional `source_id` |
+| `reference_components` | Read-only Backfocus definitions with quantity fixed at zero on import. IDs may overlap local IDs. |
 | `reference_sizes` | One standard per label, with kind, diameter, pitch and source. See [MECHS.md](MECHS.md) for the source audit. |
 | `stacks` | Primary key `objectid`, name and JSON settings including marker indices, `auto_planes`, optional `target_backfocus` override and imported notes |
 | `placements` | Primary key `(stack_id, position)`, component ID and flip flag. Positions start at zero. Both IDs are foreign keys. |
@@ -91,7 +96,9 @@ The importer reads the source JSON without launching Backfocus. It converts save
 2. Resolve saved parts by exact brand and name. Rank duplicates by specification differences, owned stock and remaining differences. Ambiguous, absent and ghost parts receive separate zero-stock definitions.
 3. Use catalog specifications for resolved references. Preserve orientation, stack settings and source marker indices. Imported numeric targets remain overrides unless explicitly changed.
 4. Convert 1.25-inch and 2-inch barrel genders using the Backfocus convention, retaining the original gender for eyepieces. Review custom parts. Leave missing metric pitches blank.
-5. Report discrepancies and source counts outside SQLite. Previewing or exporting a report leaves the database untouched. Creating a database seeds the reference sizes. An explicit rebuild replaces all four tables and discards local edits.
+5. Report discrepancies and source counts outside SQLite. Previewing or exporting a report leaves the database untouched. Creating a database seeds the reference sizes. An explicit rebuild replaces all five tables and discards local edits.
+6. Seed My Catalog with owned and placed definitions. Keep the full source parts list in Backfocus. Unresolved stack-only parts stay local.
+7. For a legacy database, back up the original under a write lock. Compare all component fields against a fresh conversion of the original source, including quantity. Remove only unchanged, unowned, unplaced rows from My Catalog. Preserve local IDs, stacks, placement order, flips and settings.
 
 ## Verification examples
 
@@ -138,7 +145,6 @@ Calibrate reducer-only, Barlow-only and combined configurations separately. Reco
 - Decide whether selecting a particular mating pair should change the seating depth and optical length of a placement.
 - Evaluate a separate filter-glass allowance and how to display it alongside a manual target.
 - Consider simultaneous inventory allocation, saved subassemblies and multi-part adapter searches if actual assemblies require them.
-- A future incremental catalog refresh must preserve local corrections. The current rebuild is destructive. The original Backfocus example of a spacer changing from 20 g to 16 g remains a useful regression case.
 
 ## Discussion sources
 

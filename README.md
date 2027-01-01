@@ -20,13 +20,15 @@ active. Both desktop applications accept an optional SQLite file path.
 - Choose an existing stack or click New. Duplicate copies the current draft,
   including edits, under a new name. Save writes the selected stack. Delete
   removes only that stack and its placements.
-- Choose **Diagram** to see the current draft from telescope to camera.
+- Choose **Diagram** to open or bring forward a separate, resizable window.
+  The placement table and catalog stay in the builder.
   Click a part or use the left/right arrows to select it, and double-click
   to edit. Hover over a joint for its status and connections. The bracket
   spans the backfocus interval. Lengths are optical contributions in mm.
   The illustration uses symbolic housings and spacing, with no ray tracing.
-  Choose **Table** to return. The app remembers the view on close.
-  Use `python -m scripts.stack_builder --diagram` to open directly in this view.
+  Close the diagram independently. The builder remembers its size, position
+  and whether it was open when the builder closed.
+  Use `python -m scripts.stack_builder --diagram` to open both windows.
 - Select an upper row, choose before or after, then select a catalog part and
   click Insert. Compatible only checks both neighbors and offers Insert flipped
   when a reversible part fits only in reverse. Disable it to place an unverified part.
@@ -52,7 +54,7 @@ active. Both desktop applications accept an optional SQLite file path.
 ## Browse components
 
 With the environment active, run `python -m scripts.catalog` from this directory.
-The PySide6 browser reads `data/opticaltrain.sqlite` and writes only on Save. Supply another
+The PySide6 browser reads `data/opticaltrain.sqlite` and writes on Save or confirmed deletion. Supply another
 database path as an optional argument. On a fresh checkout, import the
 Backfocus JSON first using the instructions below.
 
@@ -62,7 +64,17 @@ filters. Click a heading to sort or select a row to inspect its stored connectio
 and notes. Asterisks mark default pitches. A− and A+ adjust the table text.
 Window geometry, column widths and text size are saved on close.
 
-Double-click any component or select it and click Edit. Use + Add connection
+Both windows open **My Catalog**. Use **New** beside the catalog selector for a blank part or **Duplicate**
+to start with an existing part’s specifications. Each new record starts with
+Owned set to zero for planning. Delete is blocked for parts used in saved
+stacks or the current builder draft.
+
+Select **Backfocus · Read only** in the catalog menu to search the full
+reference list. Double-click a row or choose **Copy to My Catalog**, review
+the specifications and save. This creates an independent local part. Only
+local parts can be inserted into stacks.
+
+In My Catalog, double-click a component or select it and click Edit. Use + Add connection
 for coexisting threads and − to remove a connection. A blank pitch uses the
 displayed default where available. Leave measurements blank for unknown.
 Save updates the shared component in all referencing stacks. Cancel or Esc
@@ -102,14 +114,28 @@ python -m scripts.import_backfocus ../backfocus/backfocus_data.json
 python -m scripts.import_backfocus ../backfocus/backfocus_data.json -o data/opticaltrain.sqlite
 ```
 
-The importer reads the source once. To discard local changes and rebuild the
-four application tables in one transaction, run
+For an existing single-catalog database, close the app and run the following
+once with the original source. A sibling `opticaltrain.before-catalog-split.sqlite`
+backup is created before the split. Owned, edited, unmatched and stack-linked
+parts stay in My Catalog.
+
+```sh
+python -m scripts.import_backfocus ../backfocus/backfocus_data.json -o data/opticaltrain.sqlite --migrate
+```
+
+To update just the Backfocus list while preserving My Catalog and all stacks, run
+
+```sh
+python -m scripts.import_backfocus ../backfocus/backfocus_data.json -o data/opticaltrain.sqlite --refresh-reference
+```
+
+To **discard local changes and stacks** and recreate all five tables, run
 
 ```sh
 python -m scripts.import_backfocus ../backfocus/backfocus_data.json -o data/opticaltrain.sqlite --rebuild
 ```
 
-Without `--rebuild`, an existing output file is protected.
+Without an explicit mode, an existing output file is protected.
 
 For in-memory use, call `lib.backfocus.load_backfocus(path)`. Its result
 contains components, connection observations, stacks, configuration settings and warnings.

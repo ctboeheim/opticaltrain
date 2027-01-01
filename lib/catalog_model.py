@@ -44,7 +44,6 @@ class CatalogModel(QAbstractTableModel):
 class CatalogFilter(QSortFilterProxyModel):
     def __init__(self, model, parent=None):
         super().__init__(parent)
-        self.rows = model.rows
         self.allowed = None
         self.criteria = ([], "", "", False)
         self.setSourceModel(model)
@@ -58,7 +57,7 @@ class CatalogFilter(QSortFilterProxyModel):
 
     def filterAcceptsRow(self, row, parent):
         words, brand, kind, owned = self.criteria
-        item = self.rows[row]
+        item = self.sourceModel().rows[row]
         qty, maker, _, category = item.values[:4]
         return ((self.allowed is None or item.objectid in self.allowed)
                 and (not owned or qty > 0) and (not brand or brand == maker)

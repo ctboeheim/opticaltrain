@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from uuid import uuid4
 
 from .component import Component
 from .connection import Connection
@@ -37,15 +38,16 @@ class CatalogRow:
     part: Component
 
 
-def read_catalog(path: Path, objectid=None) -> list[CatalogRow]:
+def read_catalog(path: Path, objectid=None, *, reference=False) -> list[CatalogRow]:
     rows = []
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         defaults = dict(db.execute("SELECT label,pitch FROM reference_sizes "
                                    "WHERE kind='thread' AND label LIKE 'M%' AND pitch IS NOT NULL"))
+        table = "reference_components" if reference else "components"
         where = "WHERE objectid=?" if objectid is not None else ""
         for oid, qty, brand, name, kind, tel, cam, length, mass, notes, reversible, role, backfocus in db.execute(
             "SELECT objectid,qty,brand,name,type,tel,cam,optical_length,mass,notes,reversible,bf_role,backfocus "
-            f"FROM components {where} ORDER BY brand COLLATE NOCASE,name COLLATE NOCASE",
+            f"FROM {table} {where} ORDER BY brand COLLATE NOCASE,name COLLATE NOCASE",
             (objectid,) if where else ()
         ):
             raw_kind = kind
@@ -71,15 +73,25 @@ def read_catalog(path: Path, objectid=None) -> list[CatalogRow]:
     return rows
 
 
-def edit_data(path, objectid):
+def edit_data(path, objectid, *, reference=False):
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
-        row = db.execute("SELECT * FROM components WHERE objectid=?", (objectid,)).fetchone()
-        if row is None:
-            raise ValueError("This component no longer exists. Reopen the catalog.")
-        kinds = [r[0] for r in db.execute("SELECT DISTINCT type FROM components ORDER BY type")]
+        table = "reference_components" if reference else "components"
+        if objectid is None:
+            row = dict(brand="", name="", type="type_adapter", qty=0, reversible=False,
+                       optical_length=None, mass=None, backfocus=None, bf_role=None,
+                       tel="[]", cam="[]", notes="")
+        else:
+            row = db.execute(f"SELECT * FROM {table} WHERE objectid=?", (objectid,)).fetchone()
+            if row is None:
+                raise ValueError("This component no longer exists. Reopen the catalog.")
+        kinds = [r[0] for r in db.execute(
+            "SELECT type FROM components UNION SELECT type FROM reference_components "
+            "UNION SELECT 'type_adapter' ORDER BY type")]
         labels = {Connection(r[0]).label for r in db.execute(
-            "SELECT value FROM components, json_each(tel) UNION SELECT value FROM components, json_each(cam)"
+            " UNION ".join(f"SELECT value FROM {catalog}, json_each({end})"
+                           for catalog in ("components", "reference_components")
+                           for end in ("tel", "cam"))
         )}
         defaults = dict(db.execute("SELECT label,pitch FROM reference_sizes WHERE kind='thread' "
                                    "AND label LIKE 'M%'"))
@@ -103,3 +115,24 @@ def save_component(path, original, changes):
                       reversible=:reversible, bf_role=:bf_role, backfocus=:backfocus, notes=:notes,
                       tel=:tel, cam=:cam WHERE objectid=:objectid""",
                    {**original, **changes, "objectid": original["objectid"]})
+
+
+def insert_component(path, changes, source_id=None):
+    oid = str(uuid4())
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("""INSERT INTO components
+                      (objectid, brand, name, type, optical_length, mass, qty, reversible,
+                       bf_role, backfocus, notes, tel, cam, source_id)
+                      VALUES (:objectid, :brand, :name, :type, :optical_length, :mass, :qty,
+                              :reversible, :bf_role, :backfocus, :notes, :tel, :cam, :source_id)""",
+                   {**changes, "objectid": oid, "source_id": source_id})
+    return oid
+
+
+def delete_component(path, oid):
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM placements WHERE component_id=?", (oid,)).fetchone():
+            raise ValueError("Remove this part from saved stacks before deleting it.")
+        db.execute("DELETE FROM components WHERE objectid=?", (oid,))

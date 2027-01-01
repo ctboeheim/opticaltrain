@@ -111,3 +111,37 @@ class BrowserTests(unittest.TestCase):
         dialog = self.app.activeModalWidget()
         dialog.qty.setValue(0)
         dialog.accept()
+
+    def test_new_duplicate_delete(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QMessageBox
+        from unittest.mock import patch
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "test.sqlite"
+            write_snapshot(ImportResult(), path)
+            view = CatalogView([], database=path)
+
+            def add():
+                dialog = self.app.activeModalWidget()
+                dialog.name.setText("Spacer")
+                dialog.qty.setValue(2)
+                dialog.tel.add("M42::female")
+                dialog.accept()
+
+            QTimer.singleShot(0, add)
+            self.assertTrue(view.new_component.isEnabled())
+            self.assertFalse(view.duplicate.isEnabled())
+            view.new_component.click()
+            self.assertTrue(view.duplicate.isEnabled())
+            QTimer.singleShot(0, lambda: self.app.activeModalWidget().accept())
+            view.duplicate.click()
+            first, second = read_catalog(path)
+            self.assertNotEqual(first.objectid, second.objectid)
+            self.assertEqual(first.part.qty, 2)
+            self.assertEqual(second.part.qty, 0)
+            self.assertEqual(second.part.name, "Spacer copy")
+            self.assertEqual(first.part.tel, second.part.tel)
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                view.delete.click()
+            self.assertEqual([r.objectid for r in read_catalog(path)], [first.objectid])
+            view.close()
